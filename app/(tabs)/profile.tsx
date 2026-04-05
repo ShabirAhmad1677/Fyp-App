@@ -136,6 +136,20 @@ export default function ProfileScreen() {
         </View>
 
         <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Admin</Text>
+          <ProfileOption
+            icon="construct-outline"
+            label="Billboard Creator (AR)"
+            onPress={() => router.push('/admin/creator')}
+          />
+          <ProfileOption
+            icon="stats-chart-outline"
+            label="System Insights"
+            onPress={() => router.push('/insights')}
+          />
+        </View>
+
+        <View style={styles.section}>
           <TouchableOpacity
             style={styles.signOutBtn}
             onPress={handleSignOut}

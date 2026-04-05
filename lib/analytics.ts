@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 
 export async function logEvent(
-  event_type: 'proximity' | 'map_view' | 'scan' | 'tap' | 'save',
+  event_type: 'proximity' | 'map_view' | 'scan' | 'tap' | 'save' | 'ar_view_3s',
   billboard_id: string,
   campaign_id: string | null,
   coords?: { latitude: number; longitude: number }

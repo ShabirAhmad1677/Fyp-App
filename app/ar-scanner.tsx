@@ -13,6 +13,8 @@ import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import { CameraView } from 'expo-camera';
 import { ViroARSceneNavigator, ViroARTrackingTargets } from '@reactvision/react-viro';
+// @ts-ignore - Internal ReactVision APIs
+import { requestRequiredPermissions, rvFindNearbyCloudAnchors } from '@reactvision/react-viro';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import LottieView from 'lottie-react-native';
@@ -98,37 +100,44 @@ export default function ARScanScreen() {
     display: safetyBlur.value > 0 ? 'flex' : 'none',
   }));
 
-  // Proximity Haptic Pulse & Status
+  // Proximity Logic: GPS radar & Cloud Anchor Reveal
   useEffect(() => {
-    if (detected || !location || billboards.length === 0) return;
+    if (detected || !location || Object.keys(campaignMap).length === 0) return;
+
+    const cloudAnchorIds = Object.values(campaignMap)
+      .filter((c: any) => !!c.cloud_anchor_id)
+      .map((c: any) => c.cloud_anchor_id);
 
     const interval = setInterval(() => {
-      // Find nearest billboard
+      // Find nearest billboard via GPS
       let minD = Infinity;
-      billboards.forEach(bb => {
+      Object.values(campaignMap).forEach((bb: any) => {
         const d = turf.distance(
           turf.point([location.coords.longitude, location.coords.latitude]),
-          turf.point([bb.longitude, bb.latitude]),
+          turf.point([bb.longitude || bb.billboards?.longitude, bb.latitude || bb.billboards?.latitude]),
           { units: 'meters' }
         );
         if (d < minD) minD = d;
       });
 
       setNearestDist(minD);
-      if (minD < 30) {
+      
+      // Viro 2.54.0 Proximity Scanning
+      if (minD < 50 && cloudAnchorIds.length > 0) {
         setScanStatus('authenticating');
+        // Tell Viro to scan the camera feed specifically for our nearby Cloud Anchors
+        rvFindNearbyCloudAnchors(cloudAnchorIds);
       } else {
         setScanStatus('targeting');
       }
 
-      // Pulse haptics if within 100m
       if (minD < 100) {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
     }, nearestDist && nearestDist < 20 ? 400 : 1500);
 
     return () => clearInterval(interval);
-  }, [location, billboards, nearestDist, detected]);
+  }, [location, campaignMap, nearestDist, detected]);
 
   useEffect(() => {
     dotOpacity.value = withRepeat(
@@ -144,46 +153,59 @@ export default function ARScanScreen() {
 
   // AR Setup Effect
   useEffect(() => {
-    // AR is not supported on Web, but we still need the effect to run hooks consistently
     if (Platform.OS === 'web') {
       setLoading(false);
       return;
     }
 
-    const setupTargets = async () => {
+    const setupAR = async () => {
       try {
         setLoading(true);
-        // Fetch billboards with image targets and active campaigns
+
+        // 1. New Viro 2.54.0 Permission Request
+        const permissionStatus = await requestRequiredPermissions();
+        if (permissionStatus !== 'granted' as any) {
+          setError("AR Permissions denied. Camera and Spatial access are required.");
+          return;
+        }
+
+        // 2. Fetch billboards (Cloud Anchors primary, Image Targets fallback)
         const { data, error: supabaseError } = await supabase
           .from('billboards')
           .select('*, campaigns(*)')
-          .not('image_target_url', 'is', null);
+          .or('cloud_anchor_id.not.is.null,image_target_url.not.is.null');
 
         if (supabaseError) throw supabaseError;
 
         if (data) {
           const targets: Record<string, any> = {};
-          const viroTargets: Record<string, any> = {};
+          const viroImageTargets: Record<string, any> = {};
 
-          data.forEach((bb) => {
+          data.forEach((bb: any) => {
             const activeCampaign = bb.campaigns?.find((c: any) => c.is_active);
             if (activeCampaign) {
-              const targetName = `target_${bb.id}`;
-              targets[targetName] = {
+              const targetKey = bb.cloud_anchor_id || `target_${bb.id}`;
+              targets[targetKey] = {
                 ...activeCampaign,
                 billboard_id: bb.id,
+                cloud_anchor_id: bb.cloud_anchor_id,
+                glb_asset_url: activeCampaign.glb_asset_url || bb.glb_asset_url || 'https://github.com/KhronosGroup/glTF-Sample-Models/raw/master/2.0/Duck/glTF-Binary/Duck.glb', // Fallback duck
                 physical_width: bb.physical_width || 2
               };
-              viroTargets[targetName] = {
-                source: { uri: bb.image_target_url },
-                orientation: 'Up',
-                physicalWidth: bb.physical_width || 2,
-              };
+
+              // Setup legacy Image Targets if available
+              if (bb.image_target_url && !bb.cloud_anchor_id) {
+                viroImageTargets[`target_${bb.id}`] = {
+                  source: { uri: bb.image_target_url },
+                  orientation: 'Up',
+                  physicalWidth: bb.physical_width || 2,
+                };
+              }
             }
           });
 
-          if (Object.keys(viroTargets).length > 0) {
-            ViroARTrackingTargets.createTargets(viroTargets);
+          if (Object.keys(viroImageTargets).length > 0) {
+            ViroARTrackingTargets.createTargets(viroImageTargets);
           }
           setCampaignMap(targets);
         }
@@ -195,7 +217,7 @@ export default function ARScanScreen() {
       }
     };
 
-    setupTargets();
+    setupAR();
   }, []);
 
   const handleTargetFound = (billboardId: string) => {
@@ -420,6 +442,14 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 22,
+    backgroundColor: 'rgba(0,0,0,0.5)',
   },
   title: {
     fontSize: 20,

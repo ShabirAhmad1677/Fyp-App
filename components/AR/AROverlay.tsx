@@ -3,26 +3,53 @@ import { StyleSheet } from 'react-native';
 import {
   ViroFlexView,
   ViroText,
-  ViroImage,
   ViroNode,
   ViroAnimations,
+  Viro3DObject,
+  ViroAmbientLight,
+  ViroDirectionalLight,
 } from '@reactvision/react-viro';
 
+import { logEvent } from '@/lib/analytics';
+
 interface AROverlayProps {
+  billboardId: string;
+  campaignId: string | null;
   businessName: string;
   offerText: string;
+  glbUrl?: string; // New: optional GLB asset URL
   onPress: () => void;
 }
 
-const AROverlay: React.FC<AROverlayProps> = ({ businessName, offerText, onPress }) => {
+const AROverlay: React.FC<AROverlayProps> = ({ 
+  billboardId, 
+  campaignId, 
+  businessName, 
+  offerText, 
+  glbUrl, 
+  onPress 
+}) => {
   const [animState, setAnimState] = React.useState<'showing' | 'floating' | 'flying'>('showing');
+  const hasLoggedGaze = React.useRef(false);
 
-  return (
-    <ViroNode
+  const handleGaze = () => {
+    if (!hasLoggedGaze.current) {
+      hasLoggedGaze.current = true;
+      logEvent('ar_view_3s', billboardId, campaignId);
+    }
+  };
+
+    const ViroNodeAny = ViroNode as any;
+
+    return (
+    // ReactVision 2.54.0: semanticMask for real-world occlusion
+    <ViroNodeAny
       position={[0, 0, 0]}
       rotation={[-90, 0, 0]}
       scale={[0.1, 0.1, 0.1]}
       opacity={0}
+      semanticMask={["person", "vehicle"]}
+      onFuse={{ callback: handleGaze, timeToFuse: 3000 }}
       animation={{ 
         name: animState === 'showing' ? 'showOverlay' : animState === 'floating' ? 'floatOverlay' : 'flyToWallet', 
         run: true,
@@ -32,12 +59,30 @@ const AROverlay: React.FC<AROverlayProps> = ({ businessName, offerText, onPress 
         }
       }}
     >
+      <ViroAmbientLight color="#ffffff" intensity={200} />
+      <ViroDirectionalLight color="#ffffff" direction={[0, -1, -0.2]} />
+
+      {/* 3D CONTENT: Animated GLB Model (ReactVision 2.54.0) */}
+      {glbUrl && (
+        <ViroNode position={[0, 0, 0]} animation={{ name: 'rotateGLB', run: true, loop: true }}>
+           <Viro3DObject
+            source={{ uri: glbUrl }}
+            type="GLB"
+            scale={[1, 1, 1]}
+            position={[0, 0.5, 0]}
+            rotation={[0, 0, 0]}
+          />
+        </ViroNode>
+      )}
+
+      {/* 2D CONTENT: Styled Claim Card */}
       <ViroFlexView
         style={styles.card}
         width={3}
         height={1.8}
-        position={[0, 0, 0.2]} // Pop out slightly from the board
+        position={[0, -0.8, 0.2]} // Positioned below/beside the 3D object
         onClick={() => {
+          logEvent('tap', billboardId, campaignId);
           setAnimState('flying');
           setTimeout(onPress, 800);
         }}
@@ -65,7 +110,7 @@ const AROverlay: React.FC<AROverlayProps> = ({ businessName, offerText, onPress 
           />
         </ViroFlexView>
       </ViroFlexView>
-    </ViroNode>
+    </ViroNodeAny>
   );
 };
 
@@ -100,11 +145,17 @@ ViroAnimations.registerAnimations({
     easing: 'EaseIn',
     duration: 800,
   },
+  rotateGLB: {
+    properties: {
+        rotateY: "+=360",
+    },
+    duration: 5000,
+  },
 });
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: 'rgba(0,0,0,0.8)', // Glassmorphism dark
+    backgroundColor: 'rgba(0,0,0,0.85)',
     flexDirection: 'column',
     padding: 0.2,
     borderRadius: 0.15,
@@ -142,7 +193,7 @@ const styles = StyleSheet.create({
   tapHint: {
     fontFamily: 'Arial',
     fontSize: 16,
-    color: '#00C851', // Success green
+    color: '#00C851',
     fontWeight: 'bold',
   },
 });
