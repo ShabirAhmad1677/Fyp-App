@@ -8,15 +8,15 @@
 
 import "dotenv/config"; // loads .env into process.env for local dev
 
-const MAPBOX_DOWNLOAD_TOKEN = process.env.RNMAPBOX_MAPS_DOWNLOAD_TOKEN || "";
+const MAPBOX_DOWNLOAD_TOKEN = process.env.MAPBOX_DOWNLOADS_TOKEN || "";
 const RV_API_KEY = process.env.RV_API_KEY || "";
 const RV_PROJECT_ID = process.env.RV_PROJECT_ID || "";
 
 if (!MAPBOX_DOWNLOAD_TOKEN) {
   console.warn(
     "⚠️  RNMAPBOX_MAPS_DOWNLOAD_TOKEN is not set. " +
-      "Mapbox SDK download will fail during native builds. " +
-      "Set it in .env or as an EAS Secret."
+    "Mapbox SDK download will fail during native builds. " +
+    "Set it in .env or as an EAS Secret."
   );
 }
 
