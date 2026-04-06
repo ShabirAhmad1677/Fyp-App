@@ -11,6 +11,10 @@ import * as Notifications from 'expo-notifications';
 import { supabase } from '@/lib/supabase';
 import { useGeoNotifications } from '@/hooks/useGeoNotifications';
 import '@/lib/geofencing'; // Ensure the background task is defined globally
+import MapboxGL from '@rnmapbox/maps';
+
+// Initialize Mapbox globally
+MapboxGL.setAccessToken(process.env.EXPO_PUBLIC_MAPBOX_TOKEN || '');
 
 // Configure notifications
 Notifications.setNotificationHandler({

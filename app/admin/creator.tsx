@@ -28,7 +28,15 @@ export default function AdminCreatorScreen() {
 
   useEffect(() => {
     const setup = async () => {
-      // Request all necessary AR permissions before rendering the camera
+      // 1. Critical Security Layer: Auth Check
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        Alert.alert("Authentication Required", "Please log in as an admin to map billboards.");
+        router.replace('/(auth)/login');
+        return;
+      }
+
+      // 2. Initializing AR Permissions
       await requestRequiredPermissions();
       setHasPermissions(true);
       fetchBillboards();
