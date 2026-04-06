@@ -142,11 +142,6 @@ export default function ProfileScreen() {
             label="Billboard Creator (AR)"
             onPress={() => router.push('/admin/creator')}
           />
-          <ProfileOption
-            icon="stats-chart-outline"
-            label="System Insights"
-            onPress={() => router.push('/insights')}
-          />
         </View>
 
         <View style={styles.section}>

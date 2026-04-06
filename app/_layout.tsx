@@ -58,12 +58,15 @@ function RootNavigator() {
   });
 
   // Check Onboarding and Interests status
+  // Inside RootNavigator in _layout.tsx
   useEffect(() => {
     async function checkStatus() {
       try {
         const onboarding = await AsyncStorage.getItem('hasSeenOnboarding');
         const permission = await AsyncStorage.getItem('hasPermissionSeen');
         const interests = await AsyncStorage.getItem('hasSelectedInterests');
+
+        // Use functional updates to ensure we don't trigger unnecessary loops
         setHasSeenOnboarding(onboarding === 'true');
         setHasPermissionSeen(permission === 'true');
         setHasSelectedInterests(interests === 'true');
@@ -74,7 +77,7 @@ function RootNavigator() {
       }
     }
     checkStatus();
-  }, [session, segments]);
+  }, [segments, session]); // Keep segments here to force re-check on navigation
 
   useEffect(() => {
     // Handle notification clicks
@@ -103,6 +106,15 @@ function RootNavigator() {
     const inLocation = segments[0] === 'location-access';
     const inInterests = segments[0] === 'interests';
 
+    console.log('DEBUG: Navigation Guard Status:', {
+      session: !!session,
+      hasSeenOnboarding,
+      hasPermissionSeen,
+      hasSelectedInterests,
+      currentSegment: segments[0],
+      inInterests
+    });
+
     if (!hasSeenOnboarding) {
       if (!inOnboarding) {
         router.replace('/onboarding');
@@ -119,7 +131,7 @@ function RootNavigator() {
       if (!inInterests) {
         router.replace('/interests');
       }
-    } else if (inAuthGroup || inOnboarding || inLocation) {
+    } else if (inAuthGroup || inOnboarding || inLocation || inInterests) {
       // Redirect to main app if all checks pass and we are in setup screens
       router.replace('/(tabs)');
     }
