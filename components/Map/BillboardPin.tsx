@@ -18,9 +18,10 @@ interface BillboardPinProps {
   isSelected?: boolean;
   isHighValue?: boolean;
   imageUrl?: string;
+  title?: string;
 }
 
-const BillboardPin: React.FC<BillboardPinProps> = ({ expiryDate, distance, isSelected, isHighValue, imageUrl }) => {
+const BillboardPin: React.FC<BillboardPinProps> = ({ expiryDate, distance, isSelected, isHighValue, imageUrl, title }) => {
   const scale = useSharedValue(0);
   const pulseScale = useSharedValue(1);
   const pulseOpacity = useSharedValue(0.4);
@@ -98,6 +99,13 @@ const BillboardPin: React.FC<BillboardPinProps> = ({ expiryDate, distance, isSel
       {distance && (
         <View style={styles.labelContainer}>
           <Text style={styles.labelText}>{distance}</Text>
+        </View>
+      )}
+
+      {/* Mini Callout (Title) */}
+      {isSelected && title && (
+        <View style={styles.calloutContainer}>
+          <Text style={styles.calloutText} numberOfLines={1}>{title}</Text>
         </View>
       )}
 
@@ -197,6 +205,29 @@ const styles = StyleSheet.create({
     shadowColor: '#FFD700',
     shadowOpacity: 0.8,
     shadowRadius: 10,
+  },
+  calloutContainer: {
+    position: 'absolute',
+    bottom: -35,
+    backgroundColor: Colors.white,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 4,
+    zIndex: 10,
+    minWidth: 80,
+    alignItems: 'center',
+  },
+  calloutText: {
+    color: Colors.black,
+    fontSize: 11,
+    fontWeight: '800',
   },
 });
 

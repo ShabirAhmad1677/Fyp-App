@@ -17,6 +17,8 @@ jest.mock('@reactvision/react-viro', () => {
   const React = require('react');
   return {
     ViroARScene: ({ children }: any) => React.createElement('ViroARScene', null, children),
+    ViroARSceneNavigator: ({ children }: any) => React.createElement('ViroARSceneNavigator', null, children),
+    requestRequiredPermissions: jest.fn(() => Promise.resolve(true)),
     ViroNode: ({ children }: any) => React.createElement('ViroNode', null, children),
     ViroARPlaneSelector: ({ children }: any) => React.createElement('ViroARPlaneSelector', null, children),
     ViroBox: (props: any) => React.createElement('ViroBox', props),

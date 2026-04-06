@@ -112,6 +112,7 @@ export default {
         {
           RNMapboxMapsImpl: "mapbox",
           RNMapboxMapsDownloadToken: MAPBOX_DOWNLOAD_TOKEN,
+          RNMapboxMapsAccessToken: process.env.EXPO_PUBLIC_MAPBOX_TOKEN || "",
         },
       ],
       [

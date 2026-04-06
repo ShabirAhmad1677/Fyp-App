@@ -17,12 +17,24 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import BottomSheet, { BottomSheetView } from '@gorhom/bottom-sheet';
 import * as Location from 'expo-location';
+import * as Haptics from 'expo-haptics';
+import * as Notifications from 'expo-notifications';
+import { Image } from 'expo-image';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import Animated, { 
+  useSharedValue, 
+  useAnimatedStyle, 
+  withRepeat, 
+  withTiming 
+} from 'react-native-reanimated';
 import Colors from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 import { useLocation } from '@/hooks/useLocation';
 import { useNearbyBillboards } from '@/hooks/useNearbyBillboards';
 import BillboardPin from '@/components/Map/BillboardPin';
 import Button from '@/components/ui/Button';
+import Skeleton from '@/components/ui/Skeleton';
+import { sendLocalNotification } from '@/lib/notifications';
 import { logEvent } from '@/lib/analytics';
 import {
   fetchWalkingRoute,
@@ -61,9 +73,13 @@ export default function MapScreen() {
   const [selectedBillboard, setSelectedBillboard] = useState<any>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | undefined>(undefined);
   const [userInterests, setUserInterests] = useState<string[]>([]);
+  const [interestsLoading, setInterestsLoading] = useState(true);
   const [searchRadius] = useState(5000);
   const [searchText, setSearchText] = useState('');
   const snapPoints = useMemo(() => ['25%', '50%'], []);
+  const initialLock = useRef(false);
+  const notifiedIds = useRef(new Set<string>());
+  const lastHapticBillboardId = useRef<string | null>(null);
 
   // ── Navigation State ──────────────────────────────────────────────────────────
   const [navigationMode, setNavigationMode] = useState(false);
@@ -79,18 +95,64 @@ export default function MapScreen() {
   const [arrived, setArrived] = useState(false);
   const watchSubscription = useRef<Location.LocationSubscription | null>(null);
   const pulse = usePulseAnim();
+  const [userTrackingMode, setUserTrackingMode] = useState<MapboxGL.UserTrackingMode | undefined>(undefined);
+
+  // ── Filtered billboards (Moved Up for lint/usage) ─────────────────────────────
+  const filteredBillboards = useMemo(() => {
+    let result = billboards;
+    if (selectedCategory) {
+      result = result.filter(bb => {
+        const campaign = bb.campaigns?.find((c: any) => c.is_active);
+        return campaign?.category === selectedCategory || bb.category === selectedCategory;
+      });
+    }
+    if (searchText.trim()) {
+      const query = searchText.toLowerCase();
+      result = result.filter(bb => {
+        const campaign = bb.campaigns?.find((c: any) => c.is_active);
+        return (
+          bb.title?.toLowerCase().includes(query) ||
+          campaign?.title?.toLowerCase().includes(query) ||
+          campaign?.business_name?.toLowerCase().includes(query)
+        );
+      });
+    }
+    return result;
+  }, [billboards, selectedCategory, searchText]);
+
+  // ── Billboards with distances (Performance optimized) ────────────────────────
+  const billboardsWithDist = useMemo(() => {
+    if (!location) return filteredBillboards.map(bb => ({ ...bb, distanceStr: undefined }));
+    
+    return filteredBillboards.map(bb => {
+      const d = turf.distance(
+        turf.point([location.coords.longitude, location.coords.latitude]),
+        turf.point([bb.longitude, bb.latitude]),
+        { units: 'kilometers' }
+      );
+      return { 
+        ...bb, 
+        distanceStr: d < 1 ? Math.round(d * 1000) + 'm' : d.toFixed(1) + 'km' 
+      };
+    });
+  }, [filteredBillboards, location?.coords.latitude, location?.coords.longitude]);
 
   // ── User interests ────────────────────────────────────────────────────────────
   useEffect(() => {
     const fetchInterests = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const { data } = await supabase
-        .from('profiles')
-        .select('interests')
-        .eq('id', session.user.id)
-        .single();
-      if (data?.interests) setUserInterests(data.interests);
+      try {
+        setInterestsLoading(true);
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) return;
+        const { data } = await supabase
+          .from('profiles')
+          .select('interests')
+          .eq('id', session.user.id)
+          .single();
+        if (data?.interests) setUserInterests(data.interests);
+      } finally {
+        setInterestsLoading(false);
+      }
     };
     fetchInterests();
   }, []);
@@ -114,12 +176,125 @@ export default function MapScreen() {
     }
   }, [params.navigateId, billboards, location]);
 
-  // ── Move camera center when location loads ────────────────────────────────────
+  // ── FIRST OPEN & SMART DISCOVERY ──────────────────────────────────────────────
   useEffect(() => {
-    if (location && !params.navigateId) {
-      setCenter([location.coords.longitude, location.coords.latitude]);
+    if (!location || billboardsWithDist.length === 0 || initialLock.current) return;
+
+    const runDiscovery = async () => {
+      initialLock.current = true;
+
+      // 1. Initial Zoom to User
+      cameraRef.current?.setCamera({
+        centerCoordinate: [location.coords.longitude, location.coords.latitude],
+        zoomLevel: 14.2,
+        animationDuration: 2000,
+      });
+
+      // 2. Orientation (FollowWithHeading) for new users
+      const hasOpened = await AsyncStorage.getItem('MAP_FIRST_OPEN');
+      if (!hasOpened) {
+        setUserTrackingMode(MapboxGL.UserTrackingMode.FollowWithHeading);
+        cameraRef.current?.setCamera({
+          zoomLevel: 15,
+        });
+        await AsyncStorage.setItem('MAP_FIRST_OPEN', 'true');
+      }
+
+      // 3. Smart Selection (Interest-Based OR Nearest)
+      if (!params.navigateId && !selectedBillboard) {
+        const interestMatched = billboardsWithDist.filter(bb => {
+          const campaign = bb.campaigns?.find((c: any) => c.is_active);
+          return userInterests.includes(campaign?.category || bb.category || '');
+        });
+
+        const target = interestMatched.length > 0 
+          ? interestMatched[0] // Nearest interest match
+          : billboardsWithDist[0]; // Absolutely nearest
+
+        if (target) {
+          setSelectedBillboard(target);
+          bottomSheetRef.current?.expand();
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        }
+      }
+    };
+
+    runDiscovery();
+  }, [location, billboardsWithDist, userInterests, params.navigateId]);
+
+  // ── GOLDEN STATE: Proximity Auto-Selector ─────────────────────────────────────
+  useEffect(() => {
+    if (navigationMode || !location || billboardsWithDist.length === 0 || interestsLoading) return;
+
+    // Only trigger if we aren't already looking at something or looking at something far away
+    const currentDist = selectedBillboard 
+      ? turf.distance(
+          turf.point([location.coords.longitude, location.coords.latitude]),
+          turf.point([selectedBillboard.longitude, selectedBillboard.latitude]),
+          { units: 'kilometers' }
+        )
+      : 999;
+
+    // Find nearest high-value billboard
+    const highValueBillboards = billboardsWithDist.filter(bb => {
+      const campaign = bb.campaigns?.find((c: any) => c.is_active);
+      return userInterests.includes(campaign?.category || bb.category || '');
+    });
+
+    const nearestHighValue = highValueBillboards[0];
+
+    // If a high-value billboard is within 500m (0.5km) AND it's not what we're currently looking at
+    if (nearestHighValue && nearestHighValue.id !== selectedBillboard?.id && nearestHighValue.distanceStr?.includes('m')) {
+      const dKm = turf.distance(
+        turf.point([location.coords.longitude, location.coords.latitude]),
+        turf.point([nearestHighValue.longitude, nearestHighValue.latitude]),
+        { units: 'kilometers' }
+      );
+
+      if (dKm < 0.5 && dKm < currentDist) {
+        setSelectedBillboard(nearestHighValue);
+        bottomSheetRef.current?.expand();
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+        
+        // Auto-toast proximity if foreground
+        sendLocalNotification(
+          "Interest Detected! 🎯", 
+          `${nearestHighValue.campaigns?.[0]?.business_name || 'Billboard'} is just ${nearestHighValue.distanceStr} away!`
+        );
+      }
     }
-  }, [location, params.navigateId]);
+  }, [location, billboardsWithDist, userInterests, navigationMode, interestsLoading]);
+
+  // ── HAPTIC RADAR & PROXIMITY WATCH ──────────────────────────────────────────
+  useEffect(() => {
+    if (navigationMode || !location || billboardsWithDist.length === 0) return;
+
+    // Check all nearby billboards for proximity alerts
+    billboardsWithDist.forEach(bb => {
+      const dKm = turf.distance(
+        turf.point([location.coords.longitude, location.coords.latitude]),
+        turf.point([bb.longitude, bb.latitude]),
+        { units: 'kilometers' }
+      );
+      const dMeters = dKm * 1000;
+
+      // Haptic Radar: Vibrate if entering 500m radius for the first time
+      if (dMeters < 500 && lastHapticBillboardId.current !== bb.id) {
+        lastHapticBillboardId.current = bb.id;
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      }
+
+      // Proximity Notification: Alert if < 200m and not yet notified this session
+      if (dMeters < 200 && !notifiedIds.current.has(bb.id)) {
+        notifiedIds.current.add(bb.id);
+        const name = bb.campaigns?.[0]?.business_name || 'Nearby Offer';
+        sendLocalNotification(
+          "Exclusive Deal Detected! 🎯", 
+          `${name} is just ${Math.round(dMeters)}m away. Open the AR scanner to reveal it!`
+        );
+      }
+    });
+  }, [location, billboardsWithDist, navigationMode]);
 
   // ── Stop watching location on unmount ──────────────────────────────────────────
   useEffect(() => {
@@ -186,44 +361,10 @@ export default function MapScreen() {
   }, [navigationMode, routeInfo]);
 
   // ── Filtered billboards ───────────────────────────────────────────────────────
-  const filteredBillboards = useMemo(() => {
-    let result = billboards;
-    if (selectedCategory) {
-      result = result.filter(bb => {
-        const campaign = bb.campaigns?.find((c: any) => c.is_active);
-        return campaign?.category === selectedCategory || bb.category === selectedCategory;
-      });
-    }
-    if (searchText.trim()) {
-      const query = searchText.toLowerCase();
-      result = result.filter(bb => {
-        const campaign = bb.campaigns?.find((c: any) => c.is_active);
-        return (
-          bb.title?.toLowerCase().includes(query) ||
-          campaign?.title?.toLowerCase().includes(query) ||
-          campaign?.business_name?.toLowerCase().includes(query)
-        );
-      });
-    }
-    return result;
-  }, [billboards, selectedCategory, searchText]);
+  // (MOVED UP)
 
   // ── Billboards with distances (Performance optimized) ────────────────────────
-  const billboardsWithDist = useMemo(() => {
-    if (!location) return filteredBillboards.map(bb => ({ ...bb, distanceStr: undefined }));
-    
-    return filteredBillboards.map(bb => {
-      const d = turf.distance(
-        turf.point([location.coords.longitude, location.coords.latitude]),
-        turf.point([bb.longitude, bb.latitude]),
-        { units: 'kilometers' }
-      );
-      return { 
-        ...bb, 
-        distanceStr: d < 1 ? Math.round(d * 1000) + 'm' : d.toFixed(1) + 'km' 
-      };
-    });
-  }, [filteredBillboards, location?.coords.latitude, location?.coords.longitude]);
+  // (MOVED UP)
 
   // ── GeoJSON for clustering ────────────────────────────────────────────────────
   const billboardGeoJSON = useMemo(() => {
@@ -243,6 +384,23 @@ export default function MapScreen() {
   const handlePinPress = (billboard: any) => {
     if (navigationMode) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    
+    // Fog of War: Check distance
+    if (location) {
+      const d = turf.distance(
+        turf.point([location.coords.longitude, location.coords.latitude]),
+        turf.point([billboard.longitude, billboard.latitude]),
+        { units: 'kilometers' }
+      );
+      if (d > 10) {
+        Alert.alert(
+          'Travel Closer!',
+          `This AR Zone is ${(d - 10).toFixed(1)}km outside your current action radius. Move closer to unlock secrets!`
+        );
+        return;
+      }
+    }
+
     setSelectedBillboard(billboard);
     bottomSheetRef.current?.expand();
     const activeCampaign = billboard.campaigns?.find((c: any) => c.is_active);
@@ -340,9 +498,9 @@ export default function MapScreen() {
       >
         <MapboxGL.Camera
           ref={cameraRef}
-          followUserLocation={navigationMode}
-          followUserMode={navigationMode ? MapboxGL.UserTrackingMode.FollowWithHeading : undefined}
-          followPitch={navigationMode ? 60 : 0}
+          followUserLocation={navigationMode || !!userTrackingMode}
+          followUserMode={navigationMode ? MapboxGL.UserTrackingMode.FollowWithHeading : userTrackingMode}
+          followPitch={navigationMode ? 60 : (userTrackingMode ? 45 : 0)}
           followZoomLevel={navigationMode ? 17.5 : undefined}
           animationDuration={1000}
         />
@@ -420,7 +578,7 @@ export default function MapScreen() {
         </MapboxGL.ShapeSource>
 
         {/* Individual pin markers */}
-        {!loading &&
+        {!(loading || interestsLoading) &&
           filteredBillboards.map(bb => {
             const dist = location
               ? turf
@@ -442,11 +600,31 @@ export default function MapScreen() {
                     isSelected={selectedBillboard?.id === bb.id}
                     isHighValue={isHighValue}
                     imageUrl={campaign?.media_url || campaign?.business_logo_url}
+                    title={campaign?.business_name || bb.title}
                   />
                 </TouchableOpacity>
               </MapboxGL.MarkerView>
             );
           })}
+
+        {/* ── GHOST PINS (Skeleton Loading State) ── */}
+        {(loading || interestsLoading) && (
+          <>
+            {[
+              { id: 'ghost1', coords: [72.0404, 34.1989] },
+              { id: 'ghost2', coords: [72.0424, 34.2009] },
+              { id: 'ghost3', coords: [72.0384, 34.1969] },
+              { id: 'ghost4', coords: [72.0444, 34.1949] },
+              { id: 'ghost5', coords: [72.0364, 34.2029] },
+            ].map((ghost) => (
+              <MapboxGL.MarkerView key={ghost.id} id={ghost.id} coordinate={ghost.coords as [number, number]}>
+                <View style={styles.ghostWrapper}>
+                  <Skeleton theme="dark" width={32} height={32} borderRadius={16} />
+                </View>
+              </MapboxGL.MarkerView>
+            ))}
+          </>
+        )}
 
         {location && <MapboxGL.UserLocation animated visible />}
       </MapboxGL.MapView>
@@ -528,6 +706,13 @@ export default function MapScreen() {
       <View style={[styles.headerWrapper, navigationMode && { opacity: 0, pointerEvents: 'none' }]}>
         <View style={styles.categoriesContainer}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoriesContent}>
+            {/* Deal Count Badge */}
+            {billboards.length > 0 && (
+              <View style={styles.dealCountBadge}>
+                <Ionicons name="flash" size={14} color="#FFD700" />
+                <Text style={styles.dealCountText}>{billboards.length} Active Deals Near You</Text>
+              </View>
+            )}
             {['Food', 'Fashion', 'Tech', 'Health', 'Education', 'Home'].map(cat => (
               <TouchableOpacity
                 key={cat}
@@ -574,6 +759,12 @@ export default function MapScreen() {
           {selectedBillboard && (
             <View style={styles.previewContainer}>
               <View style={styles.previewHeader}>
+                <Image 
+                  source={activeCampaign?.media_url || activeCampaign?.business_logo_url} 
+                  style={styles.previewThumbnail} 
+                  contentFit="cover"
+                  transition={200}
+                />
                 <View>
                   <Text style={styles.previewBusiness}>
                     {activeCampaign?.business_name || 'Billboard'}
@@ -587,7 +778,19 @@ export default function MapScreen() {
               {/* Quick distance pill */}
               {location && (
                 <View style={styles.distancePill}>
-                  <Ionicons name="walk-outline" size={14} color="#007AFF" />
+                  <Ionicons 
+                    name={
+                      (turf.distance(
+                        turf.point([location.coords.longitude, location.coords.latitude]),
+                        turf.point([selectedBillboard.longitude, selectedBillboard.latitude]),
+                        { units: 'kilometers' }
+                      ) * 1000) < 20 
+                        ? "location" 
+                        : "walk-outline"
+                    } 
+                    size={14} 
+                    color="#007AFF" 
+                  />
                   <Text style={styles.distancePillText}>
                     {formatDistance(
                       turf.distance(
@@ -610,14 +813,28 @@ export default function MapScreen() {
                   }}
                   style={styles.actionBtn}
                 />
-                <Button
-                  title={isNavigating ? 'Routing...' : 'Get Directions'}
-                  variant="secondary"
-                  onPress={() => startNavigation(selectedBillboard)}
-                  style={styles.actionBtn}
-                  loading={isNavigating}
-                  disabled={isNavigating}
-                />
+                {location && (turf.distance(
+                  turf.point([location.coords.longitude, location.coords.latitude]),
+                  turf.point([selectedBillboard.longitude, selectedBillboard.latitude]),
+                  { units: 'kilometers' }
+                ) * 1000) < 20 ? (
+                  <Button
+                    title="Launch AR Scanner"
+                    variant="primary"
+                    onPress={() => router.push('/ar-scanner')}
+                    style={[styles.actionBtn, styles.arLaunchBtn]}
+                    icon="camera"
+                  />
+                ) : (
+                  <Button
+                    title={isNavigating ? 'Routing...' : 'Get Directions'}
+                    variant="secondary"
+                    onPress={() => startNavigation(selectedBillboard)}
+                    style={styles.actionBtn}
+                    loading={isNavigating}
+                    disabled={isNavigating}
+                  />
+                )}
               </View>
             </View>
           )}
@@ -811,7 +1028,24 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'android' ? 40 : 10,
   },
   categoriesContainer: { paddingVertical: 10 },
-  categoriesContent: { paddingHorizontal: 20, gap: 8 },
+  categoriesContent: { paddingHorizontal: 20, gap: 10, alignItems: 'center' },
+  dealCountBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.85)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    gap: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 215, 0, 0.4)',
+  },
+  dealCountText: {
+    color: Colors.white,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
   categoryChip: {
     backgroundColor: 'rgba(255,255,255,0.95)',
     paddingHorizontal: 16,
@@ -878,7 +1112,18 @@ const styles = StyleSheet.create({
   sheetHandle: { backgroundColor: '#E5E5E5', width: 40 },
   sheetContent: { flex: 1, padding: 24 },
   previewContainer: { gap: 16 },
-  previewHeader: { marginBottom: 4 },
+  previewHeader: { 
+    flexDirection: 'row', 
+    alignItems: 'center', 
+    gap: 16,
+    marginBottom: 4 
+  },
+  previewThumbnail: {
+    width: 64,
+    height: 64,
+    borderRadius: 12,
+    backgroundColor: '#F5F5F5',
+  },
   previewBusiness: {
     fontSize: 13,
     fontWeight: '700',
@@ -910,4 +1155,16 @@ const styles = StyleSheet.create({
   },
   previewActions: { flexDirection: 'row', gap: 12 },
   actionBtn: { flex: 1 },
+  arLaunchBtn: {
+    backgroundColor: '#00C851',
+    borderColor: '#00C851',
+  },
+  ghostWrapper: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

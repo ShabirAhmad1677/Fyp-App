@@ -11,11 +11,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
-import { CameraView } from 'expo-camera';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { ViroARSceneNavigator, ViroARTrackingTargets } from '@reactvision/react-viro';
 // @ts-ignore - Internal ReactVision APIs
 import { requestRequiredPermissions, rvFindNearbyCloudAnchors } from '@reactvision/react-viro';
 import { useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import LottieView from 'lottie-react-native';
 import Animated, {
@@ -53,39 +54,93 @@ export default function ARScanScreen() {
   const [campaignMap, setCampaignMap] = useState<Record<string, any>>({});
   const [error, setError] = useState<string | null>(null);
   const [flashlight, setFlashlight] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const arNavigatorRef = useRef<any>(null);
+  const isFocused = useIsFocused();
 
   const successPlayer = Audio.useAudioPlayer('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
 
+  useEffect(() => {
+    return () => {
+      if (arNavigatorRef.current) {
+        console.log('Pausing AR Engine for battery savings... 🔋');
+        if (typeof arNavigatorRef.current.pauseAR === 'function') {
+          arNavigatorRef.current.pauseAR();
+        }
+      }
+    };
+  }, []);
+
+  const [hasPermissions, setHasPermissions] = useState(false);
   const dotOpacity = useSharedValue(1);
   const safetyBlur = useSharedValue(0);
 
-  // Senior Safety Logic: Hard Redirect if driving
+  // ── Consolidated Permissions & Discovery ─────────────────────────────────────
   useEffect(() => {
+    if (Platform.OS === 'web') {
+      setLoading(false);
+      setHasPermissions(true);
+      return;
+    }
+
+    const checkAllPermissions = async () => {
+      try {
+        setLoading(true);
+
+        // 1. Expo Camera Permission (Hook Based)
+        if (!cameraPermission?.granted) {
+          const { status } = await requestCameraPermission();
+          if (status !== 'granted') {
+            setError("Camera access is required for AR scanning.");
+            setLoading(false);
+            return;
+          }
+        }
+
+        // 2. Expo Location Permission
+        const { status: locStatus } = await Location.requestForegroundPermissionsAsync();
+        if (locStatus !== 'granted') {
+          setError("Location access is required for spatial billboard discovery.");
+          setLoading(false);
+          return;
+        }
+
+        setHasPermissions(true);
+        // Start AR Setup after permissions are confirmed
+        await setupARData();
+      } catch (err: any) {
+        console.error('Permission/Setup Error:', err);
+        setError(err.message || 'Failed to initialize system permissions');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    checkAllPermissions();
+  }, []);
+
+  // Senior Safety Logic: Hard Redirect if driving (Depends on permissions)
+  useEffect(() => {
+    if (!hasPermissions) return;
+    
     let subscription: Location.LocationSubscription | null = null;
-
     const startWatching = async () => {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') return;
-
       subscription = await Location.watchPositionAsync({
         accuracy: Location.Accuracy.High,
         distanceInterval: 10,
       }, (loc) => {
         const speedKph = (loc.coords.speed || 0) * 3.6;
         if (speedKph > 20) {
-          // 1. Alert the User
           Alert.alert(
             "Safety Warning",
             "AR Scanning is disabled while moving at high speeds for your safety.",
             [{ text: "Go to Map", onPress: () => router.replace('/(tabs)') }]
           );
-          // 2. TTS Announcement
           Speech.speak("Driving detected. Redirecting to Map for your safety.", {
             language: 'en',
             pitch: 1.0,
             rate: 0.9,
           });
-          // 3. Immediate Redirect
           router.replace('/(tabs)');
         }
       });
@@ -93,7 +148,7 @@ export default function ARScanScreen() {
 
     startWatching();
     return () => subscription?.remove();
-  }, []);
+  }, [hasPermissions]);
 
   const animatedBlurStyle = useAnimatedStyle(() => ({
     opacity: safetyBlur.value,
@@ -112,9 +167,15 @@ export default function ARScanScreen() {
       // Find nearest billboard via GPS
       let minD = Infinity;
       Object.values(campaignMap).forEach((bb: any) => {
+        // Safety Check: Ensure coordinates are valid numbers
+        const lat = bb.latitude;
+        const lng = bb.longitude;
+
+        if (typeof lat !== 'number' || typeof lng !== 'number') return;
+
         const d = turf.distance(
           turf.point([location.coords.longitude, location.coords.latitude]),
-          turf.point([bb.longitude || bb.billboards?.longitude, bb.latitude || bb.billboards?.latitude]),
+          turf.point([lng, lat]),
           { units: 'meters' }
         );
         if (d < minD) minD = d;
@@ -151,74 +212,91 @@ export default function ARScanScreen() {
     opacity: dotOpacity.value,
   }));
 
-  // AR Setup Effect
-  useEffect(() => {
-    if (Platform.OS === 'web') {
-      setLoading(false);
-      return;
-    }
+  const setupARData = async () => {
+    try {
+      // Helper to validate absolute URLs
+      const isValidUrl = (url?: string) => {
+        if (!url) return false;
+        return url.startsWith('http://') || url.startsWith('https://');
+      };
 
-    const setupAR = async () => {
-      try {
-        setLoading(true);
-
-        // 1. New Viro 2.54.0 Permission Request
-        const permissionStatus = await requestRequiredPermissions();
-        if (permissionStatus !== 'granted' as any) {
-          setError("AR Permissions denied. Camera and Spatial access are required.");
-          return;
+      // 🔍 NEW: Pre-flight check to ensure image is actually reachable
+      const isImageAlive = async (url: string) => {
+        try {
+          // Use HEAD request to save bandwidth - only checks for HTTP 200
+          const res = await fetch(url, { method: 'HEAD' });
+          return res.ok;
+        } catch (e) {
+          return false;
         }
+      };
 
-        // 2. Fetch billboards (Cloud Anchors primary, Image Targets fallback)
-        const { data, error: supabaseError } = await supabase
-          .from('billboards')
-          .select('*, campaigns(*)')
-          .or('cloud_anchor_id.not.is.null,image_target_url.not.is.null');
+      // Fetch billboards (Cloud Anchors primary, Image Targets fallback)
+      const { data, error: supabaseError } = await supabase
+        .from('billboards')
+        .select('*, campaigns(*)')
+        .or('cloud_anchor_id.not.is.null,image_target_url.not.is.null');
 
-        if (supabaseError) throw supabaseError;
+      if (supabaseError) throw supabaseError;
 
-        if (data) {
-          const targets: Record<string, any> = {};
-          const viroImageTargets: Record<string, any> = {};
+      if (data) {
+        const targets: Record<string, any> = {};
+        const viroImageTargets: Record<string, any> = {};
 
-          data.forEach((bb: any) => {
-            const activeCampaign = bb.campaigns?.find((c: any) => c.is_active);
-            if (activeCampaign) {
-              const targetKey = bb.cloud_anchor_id || `target_${bb.id}`;
+        // Use for...of to allow for await inside the loop
+        for (const bb of data) {
+          const activeCampaign = bb.campaigns?.find((c: any) => c.is_active);
+          if (activeCampaign) {
+            const targetKey = bb.cloud_anchor_id || `target_${bb.id}`;
+            const isCloudAnchor = !!bb.cloud_anchor_id;
+            
+            // Validate image existence if this is an image target
+            let hasValidImage = false;
+            if (bb.image_target_url && isValidUrl(bb.image_target_url)) {
+              hasValidImage = await isImageAlive(bb.image_target_url);
+            }
+
+            if (isCloudAnchor || hasValidImage) {
               targets[targetKey] = {
                 ...activeCampaign,
                 billboard_id: bb.id,
                 cloud_anchor_id: bb.cloud_anchor_id,
+                latitude: bb.latitude,
+                longitude: bb.longitude,
                 glb_asset_url: activeCampaign.glb_asset_url || bb.glb_asset_url || 'https://github.com/KhronosGroup/glTF-Sample-Models/raw/master/2.0/Duck/glTF-Binary/Duck.glb', // Fallback duck
                 physical_width: bb.physical_width || 2
               };
 
-              // Setup legacy Image Targets if available
-              if (bb.image_target_url && !bb.cloud_anchor_id) {
+              // Setup legacy Image Targets only if URL is confirmed alive
+              if (hasValidImage && !isCloudAnchor) {
+                console.log(`DEBUG: Registering AR Image Target for: target_${bb.id}`, bb.image_target_url);
                 viroImageTargets[`target_${bb.id}`] = {
                   source: { uri: bb.image_target_url },
                   orientation: 'Up',
                   physicalWidth: bb.physical_width || 2,
                 };
               }
+            } else {
+              console.warn(`⚠️ WARNING: Skipping billboard ${bb.id} - Reason: ${bb.image_target_url ? 'Image 404 or invalid' : 'No anchor/target defined'}`);
             }
-          });
-
-          if (Object.keys(viroImageTargets).length > 0) {
-            ViroARTrackingTargets.createTargets(viroImageTargets);
           }
-          setCampaignMap(targets);
         }
-      } catch (err: any) {
-        console.error('AR Setup Error:', err);
-        setError(err.message || 'Failed to initialize AR scanner');
-      } finally {
-        setLoading(false);
-      }
-    };
 
-    setupAR();
-  }, []);
+        if (Object.keys(viroImageTargets).length > 0) {
+          try {
+            ViroARTrackingTargets.createTargets(viroImageTargets);
+            console.log('✅ DEBUG: Successfully registered all valid Image Targets.');
+          } catch (e) {
+            console.error('❌ DEBUG: Critical error during Image Target registration:', e);
+          }
+        }
+        setCampaignMap(targets);
+      }
+    } catch (err: any) {
+      console.error('Data Fetch Error:', err);
+      throw err;
+    }
+  };
 
   const handleTargetFound = (billboardId: string) => {
     if (detected) return; // Prevent multiple triggers
@@ -264,34 +342,23 @@ export default function ARScanScreen() {
     );
   }
 
-  if (error) {
+  if (!hasPermissions || error) {
     return (
-      <View style={styles.loadingContainer}>
-        <Ionicons name="warning" size={48} color={Colors.error} />
-        <Text style={[styles.loadingText, { marginTop: 16 }]}>{error}</Text>
-        <TouchableOpacity
-          style={[styles.closeBtn, { marginTop: 24, backgroundColor: Colors.white, borderRadius: 8, paddingHorizontal: 16 }]}
+      <View style={styles.errorContainer}>
+        <Ionicons name="alert-circle" size={80} color={Colors.error} />
+        <Text style={styles.errorTitle}>Permissions Required</Text>
+        <Text style={styles.errorText}>
+          {error || "To scan billboards, we need access to your camera and spatial location."}
+        </Text>
+        <TouchableOpacity 
+          style={styles.retryBtn}
           onPress={() => router.back()}
         >
-          <Text style={{ color: Colors.black, fontWeight: '700' }}>Go Back</Text>
+          <Text style={styles.retryBtnText}>Go Back</Text>
         </TouchableOpacity>
       </View>
     );
   }
-
-  const arNavigatorRef = useRef<any>(null);
-
-  useEffect(() => {
-    return () => {
-      if (arNavigatorRef.current) {
-        console.log('Pausing AR Engine for battery savings... 🔋');
-        // Check for pauseAR method (common in Viro versions)
-        if (typeof arNavigatorRef.current.pauseAR === 'function') {
-          arNavigatorRef.current.pauseAR();
-        }
-      }
-    };
-  }, []);
 
   return (
     <View style={styles.container}>
@@ -303,14 +370,16 @@ export default function ARScanScreen() {
         />
       )}
 
-      <ViroARSceneNavigator
-        initialScene={{
-          scene: ARScene as any,
-        }}
-        ref={arNavigatorRef}
-        viroAppProps={{ onTargetFound: handleTargetFound, campaignMap }}
-        style={styles.arView}
-      />
+      {isFocused && (
+        <ViroARSceneNavigator
+          initialScene={{
+            scene: ARScene as any,
+          }}
+          ref={arNavigatorRef}
+          viroAppProps={{ onTargetFound: handleTargetFound, campaignMap }}
+          style={styles.arView}
+        />
+      )}
 
       {/* Overlay UI */}
       <SafeAreaView style={styles.overlay} edges={['top']}>
@@ -593,5 +662,38 @@ const styles = StyleSheet.create({
     color: Colors.black,
     fontSize: 16,
     fontWeight: '700',
+  },
+  errorContainer: {
+    flex: 1,
+    backgroundColor: '#000',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 30,
+  },
+  errorTitle: {
+    color: '#FFF',
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 20,
+    marginBottom: 10,
+    textAlign: 'center',
+  },
+  errorText: {
+    color: '#A0A0A0',
+    textAlign: 'center',
+    fontSize: 16,
+    lineHeight: 24,
+    marginBottom: 30,
+  },
+  retryBtn: {
+    backgroundColor: Colors.white,
+    paddingVertical: 14,
+    paddingHorizontal: 40,
+    borderRadius: 25,
+  },
+  retryBtnText: {
+    color: Colors.black,
+    fontWeight: '700',
+    fontSize: 16,
   },
 });
