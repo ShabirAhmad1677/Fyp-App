@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Platform,
   Alert,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
@@ -23,6 +24,7 @@ import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
+  FadeInUp,
   withTiming
 } from 'react-native-reanimated';
 import { supabase } from '@/lib/supabase';
@@ -55,6 +57,7 @@ export default function ARScanScreen() {
   const [error, setError] = useState<string | null>(null);
   const [flashlight, setFlashlight] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [detectedCampaign, setDetectedCampaign] = useState<any>(null);
   const arNavigatorRef = useRef<any>(null);
   const isFocused = useIsFocused();
 
@@ -122,7 +125,7 @@ export default function ARScanScreen() {
   // Senior Safety Logic: Hard Redirect if driving (Depends on permissions)
   useEffect(() => {
     if (!hasPermissions) return;
-    
+
     let subscription: Location.LocationSubscription | null = null;
     const startWatching = async () => {
       subscription = await Location.watchPositionAsync({
@@ -182,7 +185,7 @@ export default function ARScanScreen() {
       });
 
       setNearestDist(minD);
-      
+
       // Viro 2.54.0 Proximity Scanning
       if (minD < 50 && cloudAnchorIds.length > 0) {
         setScanStatus('authenticating');
@@ -249,7 +252,7 @@ export default function ARScanScreen() {
           if (activeCampaign) {
             const targetKey = bb.cloud_anchor_id || `target_${bb.id}`;
             const isCloudAnchor = !!bb.cloud_anchor_id;
-            
+
             // Validate image existence if this is an image target
             let hasValidImage = false;
             if (bb.image_target_url && isValidUrl(bb.image_target_url)) {
@@ -313,12 +316,68 @@ export default function ARScanScreen() {
     }
 
     const campaign = Object.values(campaignMap).find(c => c.billboard_id === billboardId);
+    setDetectedCampaign(campaign);
     logEvent('scan', billboardId, campaign?.id || null);
 
-    // Small delay so user sees the "Found!" state
-    setTimeout(() => {
-      router.push(`/billboard/${billboardId}`);
-    }, 1200);
+    // CTO Strategy: We no longer auto-redirect. 
+    // We let the user interact with the Business Card UI Overlay.
+    // setTimeout(() => {
+    //   router.push(`/billboard/${billboardId}`);
+    // }, 1200);
+  };
+
+  const handleCall = () => {
+    if (detectedCampaign?.contact) {
+      Linking.openURL(`tel:${detectedCampaign.contact}`);
+    } else {
+      Alert.alert("No contact info", "This business hasn't provided a phone number.");
+    }
+  };
+
+  const handleWebsite = () => {
+    if (detectedCampaign?.website_url) {
+      Linking.openURL(detectedCampaign.website_url);
+    } else {
+      Alert.alert("No website", "This business hasn't provided a website URL.");
+    }
+  };
+
+  const [saving, setSaving] = useState(false);
+  const handleSave = async () => {
+    if (!detectedCampaign) return;
+    
+    try {
+      setSaving(true);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        Alert.alert("Login Required", "Please log in to save offers to your wallet.");
+        return;
+      }
+
+      const { error: saveError } = await supabase
+        .from('saved_offers')
+        .insert({
+          user_id: user.id,
+          campaign_id: detectedCampaign.id,
+        });
+
+      if (saveError) {
+        if (saveError.code === '23505') {
+          Alert.alert("Already Saved", "This offer is already in your wallet! 🎒");
+        } else {
+          throw saveError;
+        }
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Alert.alert("Success! 🎊", "Offer saved to your wallet. You can redeem it anytime!");
+        logEvent('save', detectedCampaign.billboard_id, detectedCampaign.id);
+      }
+    } catch (err: any) {
+      console.error('Save Error:', err.message);
+      Alert.alert("Save Failed", "Could not save offer. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   // Conditional rendering at the BOTTOM
@@ -350,7 +409,7 @@ export default function ARScanScreen() {
         <Text style={styles.errorText}>
           {error || "To scan billboards, we need access to your camera and spatial location."}
         </Text>
-        <TouchableOpacity 
+        <TouchableOpacity
           style={styles.retryBtn}
           onPress={() => router.back()}
         >
@@ -471,6 +530,69 @@ export default function ARScanScreen() {
 
         {/* Detection Flash */}
         {detected && <View style={styles.detectionFlash} />}
+
+        {/* --- SENIOR CTO: INTERACTIVE BUSINESS CARD OVERLAY --- */}
+        {detected && detectedCampaign && (
+          <Animated.View
+            entering={FadeInUp.duration(600)}
+            style={styles.businessCard}
+          >
+            <View style={styles.cardHeader}>
+              <View style={styles.businessIcon}>
+                <Ionicons name="business" size={24} color={Colors.white} />
+              </View>
+              <View>
+                <Text style={styles.cardBusinessName}>{detectedCampaign.business_name}</Text>
+                <Text style={styles.cardOfferTitle}>{detectedCampaign.title}</Text>
+              </View>
+            </View>
+
+            <View style={styles.cardActions}>
+              <TouchableOpacity style={styles.cardActionBtn} onPress={handleCall}>
+                <Ionicons name="call" size={20} color={Colors.white} />
+                <Text style={styles.cardBtnText}>Call</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={[styles.cardActionBtn, styles.primaryBtn]} onPress={handleWebsite}>
+                <Ionicons name="globe" size={20} color={Colors.white} />
+                <Text style={styles.cardBtnText}>Website</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity 
+                style={[styles.cardActionBtn, { backgroundColor: '#8B5CF6' }]} 
+                onPress={handleSave}
+                disabled={saving}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="white" />
+                ) : (
+                  <>
+                    <Ionicons name="wallet-outline" size={20} color={Colors.white} />
+                    <Text style={styles.cardBtnText}>Save</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.cardActionBtn}
+                onPress={() => router.push(`/billboard/${detectedCampaign.billboard_id}`)}
+              >
+                <Ionicons name="gift" size={20} color={Colors.white} />
+                <Text style={styles.cardBtnText}>Details</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.closeCardBtn}
+              onPress={() => {
+                setDetected(false);
+                setDetectedCampaign(null);
+              }}
+            >
+              <Ionicons name="close-circle" size={32} color="rgba(255,255,255,0.4)" />
+            </TouchableOpacity>
+          </Animated.View>
+        )}
       </SafeAreaView>
     </View>
   );
@@ -695,5 +817,73 @@ const styles = StyleSheet.create({
     color: Colors.black,
     fontWeight: '700',
     fontSize: 16,
+  },
+  // --- SENIOR BUSINESS CARD STYLES ---
+  businessCard: {
+    position: 'absolute',
+    bottom: 40,
+    left: 20,
+    right: 20,
+    backgroundColor: 'rgba(30, 41, 59, 0.95)',
+    borderRadius: 24,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.5,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 20,
+    gap: 12,
+  },
+  businessIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: 'rgba(139, 92, 246, 0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardBusinessName: {
+    color: Colors.white,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  cardOfferTitle: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  cardActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  cardActionBtn: {
+    flex: 1,
+    height: 50,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  primaryBtn: {
+    backgroundColor: '#00C851', // Success green for primary action
+  },
+  cardBtnText: {
+    color: Colors.white,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  closeCardBtn: {
+    position: 'absolute',
+    top: -16,
+    right: -8,
   },
 });

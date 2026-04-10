@@ -111,7 +111,10 @@ export default function SavedOffersScreen() {
     return (
       <View style={[styles.card, isRedeemed && styles.cardRedeemed]}>
         <View style={styles.cardHeader}>
-          <Image source={campaign.business_logo_url} style={styles.businessLogo} />
+          <Image 
+            source={campaign.media_type === 'video' ? (campaign.billboard?.image_target_url || campaign.business_logo_url) : campaign.business_logo_url} 
+            style={styles.businessLogo} 
+          />
           <View style={styles.headerText}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Text style={styles.offerTitle}>{campaign.title}</Text>
@@ -196,7 +199,7 @@ export default function SavedOffersScreen() {
             <Text style={styles.modalTitle}>Redeem Offer</Text>
             <Text style={styles.modalSubtitle}>Show this QR code to the merchant to verify your discount</Text>
             <View style={styles.qrContainer}>
-              <QRCode value={selectedOffer?.id || '0000'} size={200} />
+              <QRCode value={selectedOffer?.code || '0000'} size={200} />
             </View>
             <View style={styles.codeBadge}>
               <Text style={styles.codeText}>{selectedOffer?.code}</Text>

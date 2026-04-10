@@ -10,6 +10,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import PagerView from 'react-native-pager-view';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAuth } from './_layout';
 import LottieView from 'lottie-react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Colors from '@/constants/colors';
@@ -79,6 +80,7 @@ const AnimatedIcon = ({ name }: { name: any }) => {
 export default function OnboardingScreen() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const pagerRef = useRef<PagerView>(null);
+  const { setHasSeenOnboarding } = useAuth();
   const router = useRouter();
 
   const handleNext = () => {
@@ -95,6 +97,7 @@ export default function OnboardingScreen() {
 
   const handleFinish = async () => {
     await AsyncStorage.setItem('hasSeenOnboarding', 'true');
+    setHasSeenOnboarding(true);
     router.replace('/location-access');
   };
 
