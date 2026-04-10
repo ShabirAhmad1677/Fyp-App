@@ -103,7 +103,14 @@ export default function MapScreen() {
     if (selectedCategory) {
       result = result.filter(bb => {
         const campaign = bb.campaigns?.find((c: any) => c.is_active);
-        return campaign?.category === selectedCategory || bb.category === selectedCategory;
+        const billboardCat = (bb.category || '').toLowerCase();
+        const campaignCat = (campaign?.category || '').toLowerCase();
+        const filterName = selectedCategory.toLowerCase();
+        
+        // Resilient matching across billboard or active campaign category
+        return (billboardCat.includes(filterName) || filterName.includes(billboardCat)) ||
+               (campaignCat.includes(filterName) || filterName.includes(campaignCat)) ||
+               (filterName === 'electronics' && (billboardCat === 'tech' || campaignCat === 'tech'));
       });
     }
     if (searchText.trim()) {
@@ -713,13 +720,21 @@ export default function MapScreen() {
                 <Text style={styles.dealCountText}>{billboards.length} Active Deals Near You</Text>
               </View>
             )}
-            {['Food', 'Fashion', 'Tech', 'Health', 'Education', 'Home'].map(cat => (
+            {['All', 'Food', 'Fashion', 'Tech', 'Retail', 'Health', 'Education'].map(cat => (
               <TouchableOpacity
                 key={cat}
-                style={[styles.categoryChip, selectedCategory === cat && styles.activeChip]}
-                onPress={() => setSelectedCategory(selectedCategory === cat ? undefined : cat)}
+                style={[
+                  styles.categoryChip, 
+                  (cat === 'All' ? !selectedCategory : selectedCategory === cat) && styles.activeChip
+                ]}
+                onPress={() => setSelectedCategory(cat === 'All' ? undefined : (selectedCategory === cat ? undefined : cat))}
               >
-                <Text style={[styles.chipText, selectedCategory === cat && styles.activeChipText]}>{cat}</Text>
+                <Text style={[
+                  styles.chipText, 
+                  (cat === 'All' ? !selectedCategory : selectedCategory === cat) && styles.activeChipText
+                ]}>
+                  {cat}
+                </Text>
               </TouchableOpacity>
             ))}
           </ScrollView>

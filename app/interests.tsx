@@ -15,6 +15,7 @@ import Colors from '@/constants/colors';
 import Button from '@/components/ui/Button';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAuth } from './_layout';
 
 const CATEGORIES = [
   { id: 'Food', icon: 'fast-food' },
@@ -28,6 +29,7 @@ const CATEGORIES = [
 ];
 
 export default function InterestsScreen() {
+  const { setHasSelectedInterests } = useAuth();
   const router = useRouter();
   const [selectedInterests, setSelectedInterests] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,11 +83,7 @@ export default function InterestsScreen() {
 
       if (!error) {
         await AsyncStorage.setItem('hasSelectedInterests', 'true');
-        const check = await AsyncStorage.getItem('hasSelectedInterests');
-        console.log('DEBUG: AsyncStorage check for hasSelectedInterests:', check);
-        
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        console.log('DEBUG: Attempting router.replace(\'/(tabs)\')');
+        setHasSelectedInterests(true);
         router.replace('/(tabs)');
       } else {
         console.error('DEBUG: Save failed with error:', error);

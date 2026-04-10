@@ -53,19 +53,19 @@ export default function DiscoverScreen() {
   };
 
   const { syncGeofencesFromList } = useGeoNotifications();
-  
+
   useEffect(() => {
     fetchSavedOffers();
-    
+
     // Senior Asset Pre-fetching: Reduce flickering and perceived latency
     if (billboards.length > 0) {
       // 1. Sync Geofencing regions for background alerts
       syncGeofencesFromList(billboards);
 
       // 2. Pre-fetch images 
-      const urls = billboards.flatMap(bb => 
+      const urls = billboards.flatMap(bb =>
         bb.campaigns
-          .filter((c: any) => c.is_active && c.media_url)
+          .filter((c: any) => c.is_active && c.media_url && c.media_type === 'image') // Only pre-fetch images
           .map((c: any) => c.media_url)
       );
       if (urls.length > 0) {
@@ -101,7 +101,7 @@ export default function DiscoverScreen() {
     });
   }, []);
 
-  const viewConfigRef = useRef({ 
+  const viewConfigRef = useRef({
     viewAreaCoveragePercentThreshold: 50, // Ad must be at least 50% visible
     minimumViewTime: 500 // Initial check after 500ms
   });
@@ -117,8 +117,8 @@ export default function DiscoverScreen() {
       const distance = getDistance(userLat, userLon, bb.latitude, bb.longitude);
       bb.campaigns.forEach((c: any) => {
         if (c.is_active) {
-          all.push({ 
-            ...c, 
+          all.push({
+            ...c,
             billboard: bb,
             distance,
             formattedDistance: formatDistance(distance)
@@ -129,21 +129,27 @@ export default function DiscoverScreen() {
 
     let filtered = all;
     if (activeFilter !== 'all') {
-      filtered = all.filter(c => c.billboard.category === activeFilter);
+      filtered = all.filter(c => {
+        const billboardCat = (c.billboard.category || '').toLowerCase();
+        const filterName = activeFilter.toLowerCase();
+        // Resilient matching: "Food" matches "food", "Retail" matches "retail", etc.
+        return billboardCat.includes(filterName) || filterName.includes(billboardCat) ||
+          (filterName === 'electronics' && billboardCat === 'tech');
+      });
     }
 
     // Sort by distance
     filtered.sort((a, b) => a.distance - b.distance);
 
     const sections: { title: string; data: any[]; isNear: boolean }[] = [];
-    
+
     const near = filtered.filter(c => c.distance <= 10);
     const far = filtered.filter(c => c.distance > 10);
 
     if (near.length > 0) {
       sections.push({ title: 'Near You', data: near, isNear: true });
     }
-    
+
     if (far.length > 0) {
       sections.push({ title: 'Explore More', data: far, isNear: false });
     }
@@ -163,7 +169,7 @@ export default function DiscoverScreen() {
     setTimeout(() => setRefreshing(false), 1000);
   };
 
-  const toggleSave = async (campaignId: string) => {
+  const toggleSave = async (campaignId: string, billboardId: string) => {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) {
       router.push('/(auth)/login');
@@ -192,6 +198,7 @@ export default function DiscoverScreen() {
         .insert({
           user_id: session.user.id,
           campaign_id: campaignId,
+          billboard_id: billboardId,
         });
 
       if (!error) {
@@ -200,9 +207,10 @@ export default function DiscoverScreen() {
     }
   };
 
-  const handleCampaignPress = (id: string) => {
-    console.log('Navigating to billboard:', id);
-    router.push(`/billboard/${id}`);
+  const handleCampaignPress = (billboardId: string, campaignId: string) => {
+    console.log('Navigating to billboard:', billboardId);
+    logEvent('tap', billboardId, campaignId);
+    router.push(`/billboard/${billboardId}`);
   };
 
   const renderFilterItem = ({ item }: { item: { id: string, label: string } }) => (
@@ -283,12 +291,15 @@ export default function DiscoverScreen() {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.nearbyList}
                     renderItem={({ item }) => (
-                      <TouchableOpacity 
+                      <TouchableOpacity
                         style={styles.nearbyItem}
-                        onPress={() => handleCampaignPress(item.billboard.id)}
+                        onPress={() => handleCampaignPress(item.billboard.id, item.id)}
                       >
                         <View style={styles.nearbyImageContainer}>
-                          <Image source={item.media_url} style={styles.nearbyImage} />
+                          <Image
+                            source={item.media_type === 'video' ? (item.billboard.image_target_url || item.business_logo_url) : item.media_url}
+                            style={styles.nearbyImage}
+                          />
                           <View style={styles.nearbyBadge}>
                             <Ionicons name="flash" size={12} color={Colors.white} />
                             <Text style={styles.nearbyBadgeText}>NEW</Text>
@@ -320,6 +331,11 @@ export default function DiscoverScreen() {
             </View>
           )}
           renderItem={({ item }) => (
+            console.log(`🖼️ Loading Image for ${item.business_name}:`, {
+              mediaUrl: item.media_url,
+              billboardImage: item.billboard.image_target_url,
+              mediaType: item.media_type
+            }),
             <OfferCard
               businessName={item.business_name}
               businessLogo={item.business_logo_url}
@@ -327,9 +343,11 @@ export default function DiscoverScreen() {
               address={item.billboard.address}
               distance={item.formattedDistance}
               mediaUrl={item.media_url}
+              mediaType={item.media_type}
+              billboardImage={item.billboard.image_target_url}
               isSaved={savedIds.has(item.id)}
-              onPress={() => handleCampaignPress(item.billboard.id)}
-              onSave={() => toggleSave(item.id)}
+              onPress={() => handleCampaignPress(item.billboard.id, item.id)}
+              onSave={() => toggleSave(item.id, item.billboard.id)}
             />
           )}
           contentContainerStyle={styles.list}

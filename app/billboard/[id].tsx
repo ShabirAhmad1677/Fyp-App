@@ -33,6 +33,7 @@ export default function BillboardDetailScreen() {
   const [nearbyBillboards, setNearbyBillboards] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSaved, setIsSaved] = useState(false);
+  const [isRedeemed, setIsRedeemed] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [redemptionCode, setRedemptionCode] = useState<string | null>(null);
   const [savedOfferId, setSavedOfferId] = useState<string | null>(null);
@@ -80,13 +81,14 @@ export default function BillboardDetailScreen() {
           if (session && campaign) {
             const { data: saved } = await supabase
               .from('saved_offers')
-              .select('id, redemption_code')
+              .select('id, redemption_code, is_redeemed')
               .eq('user_id', session.user.id)
               .eq('campaign_id', campaign.id)
               .maybeSingle();
 
             if (saved) {
               setIsSaved(true);
+              setIsRedeemed(saved.is_redeemed);
               setRedemptionCode(saved.redemption_code);
               setSavedOfferId(saved.id);
               saveOfferOffline(id as string, {
@@ -126,7 +128,11 @@ export default function BillboardDetailScreen() {
       setIsSaving(true);
       const { data: saved, error } = await supabase
         .from('saved_offers')
-        .insert({ user_id: session.user.id, campaign_id: activeCampaign.id })
+        .insert({ 
+          user_id: session.user.id, 
+          campaign_id: activeCampaign.id,
+          billboard_id: id // Connecting the claim to the billboard for merchant analytics
+        })
         .select('id, redemption_code')
         .maybeSingle();
 
@@ -251,13 +257,20 @@ export default function BillboardDetailScreen() {
 
           {/* Hierarchical Action Bar */}
           <View style={styles.actionContainer}>
-            <Button
-              title="Redeem Now"
-              onPress={handleRedeem}
-              style={styles.primaryBtn}
-              textStyle={styles.primaryBtnText}
-              icon={<Ionicons name="qr-code-outline" size={20} color={Colors.white} />}
-            />
+            {isRedeemed ? (
+              <View style={styles.redeemedBadgeContainer}>
+                <Ionicons name="checkmark-done-circle" size={24} color={Colors.success} />
+                <Text style={styles.redeemedText}>THIS COUPON HAS BEEN REDEEMED</Text>
+              </View>
+            ) : (
+              <Button
+                title="Redeem Now"
+                onPress={handleRedeem}
+                style={styles.primaryBtn}
+                textStyle={styles.primaryBtnText}
+                icon={<Ionicons name="qr-code-outline" size={20} color={Colors.white} />}
+              />
+            )}
             
             <View style={styles.secondaryRow}>
               <Button
@@ -265,13 +278,13 @@ export default function BillboardDetailScreen() {
                 onPress={handleSave}
                 variant={isSaved ? "secondary" : "primary"}
                 style={styles.secondaryBtn}
-                disabled={isSaved || isSaving}
+                disabled={isSaved || isSaving || isRedeemed}
                 loading={isSaving}
                 icon={<Ionicons name={isSaved ? "checkmark-circle" : "bookmark-outline"} size={18} color={isSaved ? Colors.success : Colors.black} />}
               />
               <Button
                 title="Directions"
-                variant="outline"
+                variant="secondary"
                 onPress={() => router.push({ pathname: '/(tabs)/map', params: { navigateId: id } })}
                 style={styles.secondaryBtn}
                 icon={<Ionicons name="map-outline" size={18} color={Colors.black} />}
@@ -571,6 +584,23 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     color: Colors.black,
+  },
+  redeemedBadgeContainer: {
+    backgroundColor: '#EEFBF0',
+    padding: 16,
+    borderRadius: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderColor: Colors.success,
+  },
+  redeemedText: {
+    color: Colors.success,
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 1,
   },
   aboutText: {
     fontSize: 14,

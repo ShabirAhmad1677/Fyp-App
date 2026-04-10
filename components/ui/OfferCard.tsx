@@ -13,6 +13,8 @@ interface OfferCardProps {
   address: string;
   distance?: string;
   mediaUrl: string;
+  mediaType?: 'image' | 'video' | 'glb';
+  billboardImage?: string;
   onPress: () => void;
   onSave?: () => void;
   isSaved?: boolean;
@@ -26,11 +28,18 @@ const OfferCard: React.FC<OfferCardProps> = ({
   address,
   distance,
   mediaUrl,
+  mediaType,
+  billboardImage,
   onPress,
   onSave,
   isSaved,
   style,
 }) => {
+  // Fallback Logic: If it's a video/glb, or the URL looks like a bucket video, 
+  // we use the billboardImage (Image Target) or Business Logo as the 2D visual.
+  const isVideo = mediaType === 'video' || mediaUrl?.includes('.mp4') || mediaUrl?.includes('gtv-videos-bucket');
+  const displayImage = isVideo ? (billboardImage || businessLogo) : (mediaUrl || businessLogo);
+
   return (
     <TouchableOpacity onPress={onPress} activeOpacity={0.9}>
       <Card style={[styles.container, style]}>
@@ -51,7 +60,13 @@ const OfferCard: React.FC<OfferCardProps> = ({
           </TouchableOpacity>
         </View>
 
-        <Image source={mediaUrl} style={styles.media} contentFit="cover" transition={300} />
+        <Image 
+          source={displayImage} 
+          style={styles.media} 
+          contentFit="cover" 
+          transition={300}
+          cachePolicy="memory-disk"
+        />
 
         <View style={styles.footer}>
           <Text style={styles.offerText}>{offerText}</Text>

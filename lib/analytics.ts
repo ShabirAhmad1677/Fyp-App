@@ -21,7 +21,15 @@ export async function logEvent(
         longitude: coords?.longitude || null,
       })
       .then(({ error }) => {
-        if (error) console.error('Error logging event:', error);
+        if (error) {
+          // Senior Optimization: Handle deleted data gracefully
+          // 23503 is "Foreign Key Violation" (e.g. campaign was deleted on server but still in app cache)
+          if (error.code === '23503') {
+            console.log(`[Analytics] Skipping log for deleted item: ${campaign_id || billboard_id}`);
+            return;
+          }
+          console.error('Error logging event:', error);
+        }
       });
   } catch (err) {
     // Silent fail

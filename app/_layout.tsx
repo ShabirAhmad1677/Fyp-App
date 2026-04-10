@@ -35,9 +35,20 @@ SplashScreen.preventAutoHideAsync();
 const AuthContext = createContext<{
   session: Session | null;
   isLoading: boolean;
+  hasPermissionSeen: boolean | null;
+  hasSelectedInterests: boolean | null;
+  setHasSeenOnboarding: (value: boolean) => void;
+  setHasPermissionSeen: (value: boolean) => void;
+  setHasSelectedInterests: (value: boolean) => void;
 }>({
   session: null,
   isLoading: true,
+  hasSeenOnboarding: null,
+  hasPermissionSeen: null,
+  hasSelectedInterests: null,
+  setHasSeenOnboarding: () => {},
+  setHasPermissionSeen: () => {},
+  setHasSelectedInterests: () => {},
 });
 
 export function useAuth() {
@@ -45,39 +56,9 @@ export function useAuth() {
 }
 
 function RootNavigator() {
-  const { session, isLoading: isAuthLoading } = useAuth();
+  const { session, isLoading: isAuthLoading, hasSeenOnboarding, hasPermissionSeen, hasSelectedInterests } = useAuth();
   const segments = useSegments();
   const router = useRouter();
-
-  const [hasSeenOnboarding, setHasSeenOnboarding] = useState<boolean | null>(null);
-  const [hasPermissionSeen, setHasPermissionSeen] = useState<boolean | null>(null);
-  const [hasSelectedInterests, setHasSelectedInterests] = useState<boolean | null>(null);
-
-  const [fontsLoaded] = useFonts({
-    // Standard system fonts used, but hook kept for future-proofing
-  });
-
-  // Check Onboarding and Interests status
-  // Inside RootNavigator in _layout.tsx
-  useEffect(() => {
-    async function checkStatus() {
-      try {
-        const onboarding = await AsyncStorage.getItem('hasSeenOnboarding');
-        const permission = await AsyncStorage.getItem('hasPermissionSeen');
-        const interests = await AsyncStorage.getItem('hasSelectedInterests');
-
-        // Use functional updates to ensure we don't trigger unnecessary loops
-        setHasSeenOnboarding(onboarding === 'true');
-        setHasPermissionSeen(permission === 'true');
-        setHasSelectedInterests(interests === 'true');
-      } catch (e) {
-        setHasSeenOnboarding(false);
-        setHasPermissionSeen(false);
-        setHasSelectedInterests(false);
-      }
-    }
-    checkStatus();
-  }, [segments, session]); // Keep segments here to force re-check on navigation
 
   useEffect(() => {
     // Handle notification clicks
@@ -138,7 +119,8 @@ function RootNavigator() {
   }, [session, isAuthLoading, hasSeenOnboarding, hasPermissionSeen, hasSelectedInterests, segments]);
 
   if (isAuthLoading || hasSeenOnboarding === null || hasPermissionSeen === null || hasSelectedInterests === null) {
-    return null;
+    // Android Optimization: Return a themed background instead of "null" to prevent white flashes
+    return <View style={{ flex: 1, backgroundColor: Colors.black }} />;
   }
 
   return (
@@ -161,25 +143,52 @@ function RootNavigator() {
 export default function RootLayout() {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  
+  // App initialization states
+  const [hasSeenOnboarding, setHasSeenOnboarding] = useState<boolean | null>(null);
+  const [hasPermissionSeen, setHasPermissionSeen] = useState<boolean | null>(null);
+  const [hasSelectedInterests, setHasSelectedInterests] = useState<boolean | null>(null);
 
   const { setupGeofencing } = useGeoNotifications();
 
   useEffect(() => {
-    // Check session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      if (session) {
-        setupGeofencing();
+    async function initializeApp() {
+      try {
+        // Parallelized Startup: Perform all checks at once
+        const [sessionResponse, onboarding, permission, interests] = await Promise.all([
+          supabase.auth.getSession(),
+          AsyncStorage.getItem('hasSeenOnboarding'),
+          AsyncStorage.getItem('hasPermissionSeen'),
+          AsyncStorage.getItem('hasSelectedInterests'),
+        ]);
+
+        const currentSession = sessionResponse.data.session;
+        setSession(currentSession);
+        setHasSeenOnboarding(onboarding === 'true');
+        setHasPermissionSeen(permission === 'true');
+        setHasSelectedInterests(interests === 'true');
+
+        if (currentSession) {
+          setupGeofencing();
+        }
+      } catch (e) {
+        console.error('Initialization error:', e);
+        // Fallback for safety
+        setHasSeenOnboarding(false);
+        setHasPermissionSeen(false);
+        setHasSelectedInterests(false);
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
-    });
+    }
+
+    initializeApp();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       if (session) {
         setupGeofencing();
       }
-      setIsLoading(false);
     });
 
     return () => subscription.unsubscribe();
@@ -187,7 +196,16 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <AuthContext.Provider value={{ session, isLoading }}>
+      <AuthContext.Provider value={{ 
+        session, 
+        isLoading, 
+        hasSeenOnboarding, 
+        hasPermissionSeen, 
+        hasSelectedInterests,
+        setHasSeenOnboarding,
+        setHasPermissionSeen,
+        setHasSelectedInterests
+      }}>
         <RootNavigator />
       </AuthContext.Provider>
     </GestureHandlerRootView>

@@ -14,19 +14,22 @@ import { Ionicons } from '@expo/vector-icons';
 import LottieView from 'lottie-react-native';
 import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAuth } from './_layout';
 import Colors from '@/constants/colors';
 import Button from '@/components/ui/Button';
 
 const { width } = Dimensions.get('window');
 
 export default function LocationAccessScreen() {
+  const { setHasPermissionSeen } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1); // 1: Foreground, 2: Background
 
   const handleComplete = async () => {
     await AsyncStorage.setItem('hasPermissionSeen', 'true');
-    router.replace('/(tabs)');
+    setHasPermissionSeen(true);
+    router.replace('/(auth)/login');
   };
 
   const requestForeground = async () => {
