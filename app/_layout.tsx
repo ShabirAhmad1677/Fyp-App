@@ -35,6 +35,7 @@ SplashScreen.preventAutoHideAsync();
 const AuthContext = createContext<{
   session: Session | null;
   isLoading: boolean;
+  hasSeenOnboarding: boolean | null;
   hasPermissionSeen: boolean | null;
   hasSelectedInterests: boolean | null;
   setHasSeenOnboarding: (value: boolean) => void;
@@ -46,9 +47,9 @@ const AuthContext = createContext<{
   hasSeenOnboarding: null,
   hasPermissionSeen: null,
   hasSelectedInterests: null,
-  setHasSeenOnboarding: () => {},
-  setHasPermissionSeen: () => {},
-  setHasSelectedInterests: () => {},
+  setHasSeenOnboarding: () => { },
+  setHasPermissionSeen: () => { },
+  setHasSelectedInterests: () => { },
 });
 
 export function useAuth() {
@@ -143,7 +144,7 @@ function RootNavigator() {
 export default function RootLayout() {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  
+
   // App initialization states
   const [hasSeenOnboarding, setHasSeenOnboarding] = useState<boolean | null>(null);
   const [hasPermissionSeen, setHasPermissionSeen] = useState<boolean | null>(null);
@@ -196,11 +197,11 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <AuthContext.Provider value={{ 
-        session, 
-        isLoading, 
-        hasSeenOnboarding, 
-        hasPermissionSeen, 
+      <AuthContext.Provider value={{
+        session,
+        isLoading,
+        hasSeenOnboarding,
+        hasPermissionSeen,
         hasSelectedInterests,
         setHasSeenOnboarding,
         setHasPermissionSeen,
